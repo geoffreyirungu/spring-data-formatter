@@ -46,11 +46,11 @@ import lombok.extern.slf4j.Slf4j;
 @SpringBootApplication
 public class FormatterApplication{
 
-	private final String excelFilePath = "E:\\code\\Spring Projects\\data-formatter\\src\\main\\resources\\excel\\original\\tables.xlsx";
-	private final String csvPath = "E:\\code\\Spring Projects\\data-formatter\\src\\main\\resources\\csv\\generated";
+	private final String excelFilePath = "D:\\code\\spring\\spring-data-formatter\\src\\main\\resources\\excel\\original\\tables.xlsx";
+	private final String csvPath = "D:\\code\\spring\\spring-data-formatter\\src\\main\\resources\\csv\\generated";
 
 	private final String excelPath = "src\\main\\resources\\excel\\";
-	private final String generatedExcelFilepath = "src\\main\\resources\\excel\\generated\\generated_20250820_222839_tables.xlsx";
+	private final String generatedExcelFilepath = "src\\main\\resources\\excel\\generated\\generated_20250911_191415_tables.xlsx";
 	private final String processedExcelDirectory = "src\\main\\resources\\excel\\processed";
 	private final String schema = "clean_ept";
 
@@ -80,6 +80,7 @@ public class FormatterApplication{
 	private final List<String> kpiMetricTypesHeader = List.of("type_name","type_description");
 	private final List<String> deliveryUnitHeader = List.of("unit_name","team_lead","description");
 	private final List<String> averageDmiHeader = List.of("subprocess_id","dmi_assessment_type_id","dmm_dimension_id","dmm_dimension_weight","subdimension_id","subdimension_type_id","assessment_scale");
+	private final List<String> dmiLevelHeader = List.of("name","description","min_value","max_value");
 	private final String processCsv = "process.csv";
 	private final String businessUnitCsv = "business_unit.csv";
 
@@ -163,14 +164,14 @@ public class FormatterApplication{
 		map.put("kpi_metrics", new CsvDetails(kpiMetricsHeader, null, kpiMetricsParents));
 		map.put("kpi_categories", new CsvDetails(kpiCategoriesHeader, null, null));
 		map.put("kpi_metric_types", new CsvDetails(kpiMetricTypesHeader, null, null));
+		map.put("dmi_level", new CsvDetails(dmiLevelHeader, null, null));
 		
 		csvDetailsAll = Collections.unmodifiableMap(map);
 	}
 
 
 	private final Set<String> csvDetailKeys = Set.of(
-		"dmm_dimension",
-		"dmi_subdimension"
+		"dmi_level"
 		// Add more keys here as needed, e.g.:
 		// "kpi_categories",
 		// "kpi_metric_types"
@@ -194,17 +195,63 @@ public class FormatterApplication{
 
 			List<String> tables = new ArrayList<>(csvDetails.keySet());
 
-			//log.info(runGetChildTables(schema,"subprocess").toString());
+			//log.info(runGetAllChildTables(schema,"subprocess").toString());
 
-			generateExcelWithFilledForeignKeys();
+			//generateExcelWithFilledForeignKeys();
 
-			//runTruncateTableCascade(schema, "delivery_unit_entity"); // subprocess
+			//runTruncateTableCascade(schema, "subprocess"); // subprocess
 
-			//runBulkLoadToPostgresWithTruncate(tables);
+			runBulkLoadToPostgresWithTruncate(tables);
 			
 
 		};
 	}
+
+	public Set<String> runGetAllChildTables(String schema, String tableName){
+		try (Connection conn = PostgresConnection.connect()) {
+			return getAllChildTables(conn, tableName, schema);
+		} catch (SQLException e) {
+			log.error("❌ Failed to truncate table: {}", e.getMessage(), e);
+			throw new RuntimeException("Truncate failed", e);
+		}
+	}
+
+	private Set<String> getAllChildTables(Connection conn, String parentTable, String schema) throws SQLException {
+		Set<String> visited = new HashSet<>();
+		getChildTablesRecursive(conn, parentTable, schema, visited);
+		return visited;
+	}
+
+	private void getChildTablesRecursive(Connection conn, String table, String schema, Set<String> visited) throws SQLException {
+		String query = """
+			SELECT DISTINCT tc.table_name AS child_table
+			FROM information_schema.table_constraints AS tc
+			JOIN information_schema.key_column_usage AS kcu
+				ON tc.constraint_name = kcu.constraint_name
+			JOIN information_schema.constraint_column_usage AS ccu
+				ON ccu.constraint_name = tc.constraint_name
+			WHERE tc.constraint_type = 'FOREIGN KEY'
+			AND ccu.table_name = ?
+			AND ccu.table_schema = ?
+		""";
+
+		try (PreparedStatement stmt = conn.prepareStatement(query)) {
+			stmt.setString(1, table);
+			stmt.setString(2, schema);
+
+			try (ResultSet rs = stmt.executeQuery()) {
+				while (rs.next()) {
+					String child = rs.getString("child_table");
+					if (!visited.contains(child)) {
+						visited.add(child);
+						// Recurse to find children of this child
+						getChildTablesRecursive(conn, child, schema, visited);
+					}
+				}
+			}
+		}
+	}
+
 
 	public List<String> runGetChildTables(String schema, String tableName){
 		try (Connection conn = PostgresConnection.connect()) {
@@ -261,7 +308,7 @@ public class FormatterApplication{
 	}
 
 	private void truncateTableCascade(Connection conn, String table, String schema) throws SQLException {
-		List<String> childTables = getChildTables(conn, table, schema);
+		Set<String> childTables = getAllChildTables(conn, table, schema);
 		String sql = "TRUNCATE TABLE " + schema + "." + table + " CASCADE";
 		try (Statement stmt = conn.createStatement()) {
 			stmt.executeUpdate(sql);
@@ -593,6 +640,7 @@ public class FormatterApplication{
 
 	private void verifyTablesAndColumns(List<String> tables) {
 		List<String> validationErrors = new ArrayList<>();
+		List<String> sheetValidationErrors = new ArrayList<>();
 
 		try (Connection connection = PostgresConnection.connect();
 			Workbook inputWorkbook = new XSSFWorkbook(generatedExcelFilepath)) {
@@ -604,7 +652,7 @@ public class FormatterApplication{
 					Sheet sheet = inputWorkbook.getSheet(sheetName);
 
 					if (sheet == null) {
-						validationErrors.add("❌ Sheet not found in Excel: " + sheetName);
+						sheetValidationErrors.add("❌ Sheet not found in Excel: " + sheetName);
 						continue;
 					}
 
@@ -631,6 +679,10 @@ public class FormatterApplication{
 		} catch (SQLException | IOException e) {
 			log.error("Fatal error during validation: {}", e.getMessage(), e);
 			throw new RuntimeException("Database or file connection failed", e);
+		}
+
+		if(!sheetValidationErrors.isEmpty()){
+			log.warn("{} sheets were not found.",sheetValidationErrors.size());
 		}
 
 		if (!validationErrors.isEmpty()) {

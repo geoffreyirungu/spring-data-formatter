@@ -107,6 +107,8 @@ public class GenerateExcel {
 
         try (Workbook inputWorkbook = new XSSFWorkbook(excelFile)) {
             Sheet inputSheet = inputWorkbook.getSheet(sheetName);
+            if(inputSheet == null)
+                return;
             Iterator<Row> rowIterator = inputSheet.iterator();
 
             if (!rowIterator.hasNext()) return;
